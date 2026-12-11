@@ -27,6 +27,10 @@ namespace _5000Hours.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("GameItemId")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ImageSourceUrl")
                         .HasMaxLength(2000)
                         .HasColumnType("TEXT");
@@ -45,6 +49,8 @@ namespace _5000Hours.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("PageId");
+
+                    b.HasIndex("GameItemId");
 
                     b.ToTable("CatalogItems");
                 });

@@ -21,6 +21,7 @@ public sealed class CatalogItem
     public WikiSourcePage SourcePage { get; set; } = null!;
     public string Name { get; set; } = string.Empty;
     public string CategoryKey { get; set; } = string.Empty;
+    public string? GameItemId { get; set; }
     public string? ImageSourceUrl { get; set; }
     public string? ImageStorageKey { get; set; }
     public string RequirementsJson { get; set; } = "[]";

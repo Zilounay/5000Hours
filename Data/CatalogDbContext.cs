@@ -28,6 +28,8 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
             entity.HasKey(item => item.PageId);
             entity.Property(item => item.Name).HasMaxLength(300);
             entity.Property(item => item.CategoryKey).HasMaxLength(100);
+            entity.Property(item => item.GameItemId).HasMaxLength(100);
+            entity.HasIndex(item => item.GameItemId);
             entity.Property(item => item.ImageSourceUrl).HasMaxLength(2000);
             entity.Property(item => item.ImageStorageKey).HasMaxLength(500);
             entity.HasOne(item => item.SourcePage)

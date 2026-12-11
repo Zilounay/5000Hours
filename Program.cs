@@ -5,7 +5,15 @@ using _5000Hours.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
-var builder = WebApplication.CreateBuilder(args);
+const string importWikiArgument = "--import-tarkov-wiki";
+const string syncPricesArgument = "--sync-tarkov-prices";
+var importWikiRequested = args.Contains(importWikiArgument, StringComparer.Ordinal);
+var syncPricesRequested = args.Contains(syncPricesArgument, StringComparer.Ordinal);
+var builderArguments = args
+    .Where(argument => !StringComparer.Ordinal.Equals(argument, importWikiArgument)
+        && !StringComparer.Ordinal.Equals(argument, syncPricesArgument))
+    .ToArray();
+var builder = WebApplication.CreateBuilder(builderArguments);
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
@@ -37,8 +45,18 @@ builder.Services.AddHttpClient("tarkov-wiki", (serviceProvider, client) =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd("5000Hours/1.0");
     client.Timeout = TimeSpan.FromSeconds(60);
 });
+builder.Services.AddHttpClient("tarkov-price-data", client =>
+{
+    client.BaseAddress = new Uri("https://json.tarkov.dev/");
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("5000Hours/1.0");
+    client.Timeout = TimeSpan.FromSeconds(120);
+});
 builder.Services.AddSingleton<WikiRecentChangesClient>();
 builder.Services.AddSingleton<WikiChangeMonitor>();
+builder.Services.AddSingleton<WikiCatalogApiClient>();
+builder.Services.AddSingleton<TarkovTraderPriceSyncClient>();
+builder.Services.AddSingleton<WikiCatalogImporter>();
+builder.Services.AddSingleton<QuizQuestionGenerator>();
 builder.Services.AddHostedService<DailyWikiSyncService>();
 builder.Services.AddSingleton<SyncClockService>();
 builder.Services.AddHostedService(serviceProvider =>
@@ -51,6 +69,20 @@ await using (var scope = app.Services.CreateAsyncScope())
     var dbContextFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<CatalogDbContext>>();
     await using var dbContext = await dbContextFactory.CreateDbContextAsync();
     await dbContext.Database.MigrateAsync();
+}
+
+if (importWikiRequested)
+{
+    var importer = app.Services.GetRequiredService<WikiCatalogImporter>();
+    await importer.ImportInitialCatalogAsync(CancellationToken.None);
+    return;
+}
+
+if (syncPricesRequested)
+{
+    var priceSync = app.Services.GetRequiredService<TarkovTraderPriceSyncClient>();
+    await priceSync.SyncPricesAsync(CancellationToken.None);
+    return;
 }
 
 // Configure the HTTP request pipeline.
@@ -66,6 +98,51 @@ app.UseHttpsRedirection();
 app.UseAntiforgery();
 
 app.MapStaticAssets();
+app.MapGet("/catalog-images/{pageId:long}", async (
+    long pageId,
+    IDbContextFactory<CatalogDbContext> dbContextFactory,
+    HttpContext httpContext,
+    CancellationToken cancellationToken) =>
+{
+    await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+    var storageKey = await dbContext.CatalogItems
+        .Where(item => item.PageId == pageId)
+        .Select(item => item.ImageStorageKey)
+        .FirstOrDefaultAsync(cancellationToken);
+    if (string.IsNullOrWhiteSpace(storageKey))
+    {
+        return Results.NotFound();
+    }
+
+    var imagePath = Path.Combine(imageDirectory, Path.GetFileName(storageKey));
+    if (!File.Exists(imagePath))
+    {
+        return Results.NotFound();
+    }
+
+    var contentType = Path.GetExtension(imagePath).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        ".gif" => "image/gif",
+        ".svg" => "image/svg+xml",
+        _ => null
+    };
+    if (contentType is null)
+    {
+        return Results.NotFound();
+    }
+
+    httpContext.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    httpContext.Response.Headers["Cache-Control"] = "public, max-age=86400";
+    if (contentType == "image/svg+xml")
+    {
+        httpContext.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
+    }
+
+    return Results.File(imagePath, contentType);
+});
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

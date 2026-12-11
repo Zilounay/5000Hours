@@ -45,6 +45,14 @@
     font-weight: 700;
 }
 
+.question-item-image {
+    display: block;
+    width: min(100%, 24rem);
+    height: 20rem;
+    object-fit: contain;
+    margin: 0 auto 1rem;
+}
+
 .question-label,
 .countdown-label,
 .answer-count,
@@ -86,6 +94,11 @@
 }
 
 .answer-choice {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
     min-height: 4rem;
     padding: 0.75rem 1rem;
     border: 1px solid rgba(255, 255, 255, 0.2);
@@ -95,7 +108,48 @@
     font-size: 1.1rem;
     font-weight: 600;
     cursor: pointer;
+    text-align: center;
     transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.answer-choice.has-item-image {
+    flex-direction: column;
+    gap: 0.75rem;
+    min-height: 14rem;
+    padding: 1.5rem 1rem 1rem;
+}
+
+.answer-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-width: 0;
+    width: 100%;
+}
+
+.answer-item-image {
+    flex: 0 1 auto;
+    width: min(100%, 12rem);
+    height: 9rem;
+    object-fit: contain;
+}
+
+.answer-copy {
+    display: grid;
+    gap: 0.2rem;
+    justify-items: center;
+}
+
+.answer-label {
+    font-size: 0.95rem;
+}
+
+.answer-detail {
+    color: #d7dfeb;
+    font-size: 0.8rem;
+    font-weight: 500;
 }
 
 .answer-choice:hover:not(:disabled) {
@@ -125,11 +179,14 @@
 }
 
 .answer-percent {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.75rem;
     color: #d7dfeb;
+    font-size: 0.9rem;
     font-weight: 700;
 }
 
-.selection-status,
 .submission-message {
     margin: 1rem 0 0;
     color: #d7dfeb;

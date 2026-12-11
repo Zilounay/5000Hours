@@ -24,9 +24,23 @@
                 <span>@(_snapshot.Phase == GameRoundPhase.Question ? "Question" : "Results")</span>
             </div>
 
-            @if (_snapshot.Phase == GameRoundPhase.Question)
+            @if (!_snapshot.QuestionAvailable)
             {
                 <div class="question-card">
+                    <p class="question-text">@_snapshot.Question</p>
+                    @if (_snapshot.GameSlug == "escape-from-tarkov")
+                    {
+                        <p>From the project folder, run <code>dotnet run -- --import-tarkov-wiki</code>.</p>
+                    }
+                </div>
+            }
+            else if (_snapshot.Phase == GameRoundPhase.Question)
+            {
+                <div class="question-card">
+                    @if (_snapshot.QuestionItemPageId is long itemPageId)
+                    {
+                        <img class="question-item-image" src="@GetImageUrl(itemPageId)" alt="" />
+                    }
                     <p class="question-text">@_snapshot.Question</p>
                 </div>
             }
@@ -34,7 +48,12 @@
             {
                 <div class="question-card">
                     <p class="question-label">Correct answer</p>
-                    <p class="correct-answer">@_snapshot.Answers[_snapshot.CorrectAnswerIndex!.Value]</p>
+                    <p class="correct-answer">@_snapshot.Answers[_snapshot.CorrectAnswerIndex!.Value].Label</p>
+                    @if (_snapshot.QuestionItemPageId is long itemPageId)
+                    {
+                        <img class="question-item-image" src="@GetImageUrl(itemPageId)" alt="" />
+                    }
+                    <p class="question-text">@_snapshot.Question</p>
                 </div>
                 <p class="answer-count">
                     @(_snapshot.AnswerCount == 1 ? "1 answer received" : $"{_snapshot.AnswerCount} answers received")
@@ -50,28 +69,36 @@
                 @for (var index = 0; index < _snapshot.Answers.Count; index++)
                 {
                     var answerIndex = index;
+                    var answer = _snapshot.Answers[answerIndex];
                     <div class="answer-row">
-                        <button class="answer-choice @GetAnswerClass(answerIndex)"
+                        <button class="answer-choice @GetAnswerClass(answerIndex) @(answer.ItemPageId is not null ? "has-item-image" : string.Empty)"
                                 type="button"
                                 disabled="@(_snapshot.Phase == GameRoundPhase.Reveal)"
                                 @onclick="() => SelectAnswer(answerIndex)">
-                            @_snapshot.Answers[answerIndex]
+                            <span class="answer-content">
+                                @if (answer.ItemPageId is long answerItemPageId)
+                                {
+                                    <img class="answer-item-image" src="@GetImageUrl(answerItemPageId)" alt="" />
+                                }
+                                <span class="answer-copy">
+                                    <span class="answer-label">@answer.Label</span>
+                                    @if (_snapshot.Phase == GameRoundPhase.Reveal
+                                        && !string.IsNullOrWhiteSpace(answer.RevealDetail))
+                                    {
+                                        <span class="answer-detail">@answer.RevealDetail</span>
+                                    }
+                                </span>
+                            </span>
+                            @if (_snapshot.Phase == GameRoundPhase.Reveal)
+                            {
+                                <span class="answer-percent">@GetPercentage(answerIndex)%</span>
+                            }
                         </button>
-                        @if (_snapshot.Phase == GameRoundPhase.Reveal)
-                        {
-                            <span class="answer-percent">@GetPercentage(answerIndex)%</span>
-                        }
                     </div>
                 }
             </div>
 
-            @if (_snapshot.Phase == GameRoundPhase.Question && _selectedAnswerIndex is int selectedAnswer)
-            {
-                <p class="selection-status">
-                    @_snapshot.Answers[selectedAnswer] selected. It will be submitted when the question closes.
-                </p>
-            }
-            else if (!string.IsNullOrEmpty(_submissionMessage))
+            @if (!string.IsNullOrEmpty(_submissionMessage))
             {
                 <p class="submission-message">@_submissionMessage</p>
             }
@@ -105,7 +132,7 @@
         _countdownTask = UpdateCountdownAsync(_countdownCancellation.Token);
     }
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
         if (!StringComparer.OrdinalIgnoreCase.Equals(_activeGameSlug, GameSlug))
         {
@@ -115,7 +142,7 @@
             _submissionMessage = null;
         }
 
-        SetSnapshot();
+        await SetSnapshotAsync();
     }
 
     private void SelectAnswer(int answerIndex)
@@ -145,15 +172,17 @@
     private int GetPercentage(int answerIndex) =>
         _snapshot?.AnswerPercentages is { } percentages ? percentages[answerIndex] : 0;
 
+    private static string GetImageUrl(long itemPageId) => $"/catalog-images/{itemPageId}";
+
     private void OnStateChanged()
     {
         _ = InvokeAsync(RefreshFromServer);
     }
 
-    private void RefreshFromServer()
+    private async Task RefreshFromServer()
     {
         var previousSnapshot = _snapshot;
-        var currentSnapshot = SyncClock.GetSnapshot(GameSlug);
+        var currentSnapshot = await SyncClock.GetSnapshotAsync(GameSlug);
 
         if (currentSnapshot is null)
         {
@@ -197,13 +226,13 @@
             }
         }
 
-        SetSnapshot();
+        await SetSnapshotAsync();
         StateHasChanged();
     }
 
-    private void SetSnapshot()
+    private async Task SetSnapshotAsync()
     {
-        _snapshot = SyncClock.GetSnapshot(GameSlug);
+        _snapshot = await SyncClock.GetSnapshotAsync(GameSlug);
         _serverTimeUtc = _snapshot?.ServerTimeUtc ?? DateTimeOffset.UtcNow;
     }
 

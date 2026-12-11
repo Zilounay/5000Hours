@@ -21,23 +21,21 @@ public sealed record GameRoundSnapshot(
     long RoundNumber,
     GameRoundPhase Phase,
     string Question,
-    IReadOnlyList<string> Answers,
+    IReadOnlyList<QuizAnswerOption> Answers,
     int? CorrectAnswerIndex,
+    long? QuestionItemPageId,
     IReadOnlyList<int>? AnswerPercentages,
     int AnswerCount,
     DateTimeOffset ServerTimeUtc,
-    DateTimeOffset PhaseEndsAtUtc);
+    DateTimeOffset PhaseEndsAtUtc,
+    bool QuestionAvailable);
 
-public sealed class SyncClockService : BackgroundService
+public sealed class SyncClockService(QuizQuestionGenerator questionGenerator) : BackgroundService
 {
     private const int QuestionDurationSeconds = 15;
     private const int RevealDurationSeconds = 5;
     private const int RoundDurationSeconds = QuestionDurationSeconds + RevealDurationSeconds;
     private const int AnswerCount = 4;
-    private const int CorrectAnswerIndex = 1;
-
-    private static readonly string[] Answers = ["Answer 1", "Answer 2", "Answer 3", "Answer 4"];
-
     private static readonly IReadOnlyDictionary<string, GameDefinition> Games =
         new Dictionary<string, GameDefinition>(StringComparer.OrdinalIgnoreCase)
         {
@@ -50,7 +48,9 @@ public sealed class SyncClockService : BackgroundService
 
     public event Action? StateChanged;
 
-    public GameRoundSnapshot? GetSnapshot(string gameSlug)
+    public async Task<GameRoundSnapshot?> GetSnapshotAsync(
+        string gameSlug,
+        CancellationToken cancellationToken = default)
     {
         if (!Games.TryGetValue(gameSlug, out var game))
         {
@@ -59,11 +59,28 @@ public sealed class SyncClockService : BackgroundService
 
         var now = DateTimeOffset.UtcNow;
         var timing = GetRoundTiming(now);
+        GeneratedQuizQuestion? question;
+        while (true)
+        {
+            question = await questionGenerator.GenerateAsync(
+                game.Slug,
+                timing.RoundNumber,
+                cancellationToken);
+            now = DateTimeOffset.UtcNow;
+            var currentTiming = GetRoundTiming(now);
+            if (currentTiming.RoundNumber == timing.RoundNumber)
+            {
+                timing = currentTiming;
+                break;
+            }
+
+            timing = currentTiming;
+        }
         IReadOnlyList<int>? percentages = null;
         var answerCount = 0;
-        int? correctAnswer = null;
+        int? correctAnswer = question?.CorrectAnswerIndex;
 
-        if (timing.Phase == GameRoundPhase.Reveal)
+        if (timing.Phase == GameRoundPhase.Reveal && question is not null)
         {
             var counts = new int[AnswerCount];
             lock (_answersLock)
@@ -81,7 +98,6 @@ public sealed class SyncClockService : BackgroundService
 
             answerCount = counts.Sum();
             percentages = CalculatePercentages(counts, answerCount);
-            correctAnswer = CorrectAnswerIndex;
         }
 
         return new GameRoundSnapshot(
@@ -89,14 +105,21 @@ public sealed class SyncClockService : BackgroundService
             game.Name,
             timing.RoundNumber,
             timing.Phase,
-            "Here is a question",
-            Answers,
+            question?.Question ?? GetUnavailableQuestion(game.Slug),
+            question?.Answers ?? [],
             correctAnswer,
+            question?.QuestionItemPageId,
             percentages,
             answerCount,
             now,
-            timing.PhaseEndsAtUtc);
+            timing.PhaseEndsAtUtc,
+            question is not null);
     }
+
+    private static string GetUnavailableQuestion(string gameSlug) =>
+        gameSlug == "escape-from-tarkov"
+            ? "No Tarkov catalog data has been imported yet."
+            : "No question data has been imported for this game yet.";
 
     public AnswerSubmissionResult SubmitAnswer(
         string gameSlug,

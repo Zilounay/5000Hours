@@ -8,6 +8,8 @@ namespace _5000Hours.Services;
 
 public sealed class DailyWikiSyncService(
     WikiChangeMonitor changeMonitor,
+    WikiCatalogImporter catalogImporter,
+    TarkovTraderPriceSyncClient traderPriceSyncClient,
     IOptions<WikiSyncOptions> options,
     ILogger<DailyWikiSyncService> logger) : BackgroundService
 {
@@ -37,6 +39,9 @@ public sealed class DailyWikiSyncService(
             try
             {
                 await changeMonitor.CheckForChangesAsync(stoppingToken);
+                await catalogImporter.ProcessPendingPagesAsync(stoppingToken);
+                await catalogImporter.DiscoverAndImportNewPagesAsync(stoppingToken);
+                await traderPriceSyncClient.SyncPricesAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -54,6 +59,10 @@ public sealed class DailyWikiSyncService(
             {
                 logger.LogError(exception, "The Tarkov wiki returned an invalid Recent Changes response.");
             }
+            catch (InvalidDataException exception)
+            {
+                logger.LogError(exception, "The Tarkov trader price source returned invalid data.");
+            }
             catch (DbUpdateException exception)
             {
                 logger.LogError(exception, "The Tarkov wiki update check could not save its results.");
@@ -61,6 +70,10 @@ public sealed class DailyWikiSyncService(
             catch (SqliteException exception)
             {
                 logger.LogError(exception, "The catalog database failed during the Tarkov wiki update check.");
+            }
+            catch (IOException exception)
+            {
+                logger.LogError(exception, "The Tarkov Wiki catalog could not be written to local storage.");
             }
         }
     }
