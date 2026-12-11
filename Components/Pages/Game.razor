@@ -1,0 +1,237 @@
+@page "/game/{GameSlug}"
+@layout LandingLayout
+@implements IAsyncDisposable
+@inject SyncClockService SyncClock
+
+<PageTitle>@(_snapshot?.GameName ?? "Game")</PageTitle>
+
+<main class="game-page">
+    @if (_snapshot is null)
+    {
+        <section class="game-panel">
+            <h1>Game not found</h1>
+            <a class="back-link" href="/">Choose a game</a>
+        </section>
+    }
+    else
+    {
+        <section class="game-panel">
+            <a class="back-link" href="/">Choose a game</a>
+            <h1>@_snapshot.GameName</h1>
+
+            <div class="round-status">
+                <span>Round @_snapshot.RoundNumber</span>
+                <span>@(_snapshot.Phase == GameRoundPhase.Question ? "Question" : "Results")</span>
+            </div>
+
+            @if (_snapshot.Phase == GameRoundPhase.Question)
+            {
+                <div class="question-card">
+                    <p class="question-text">@_snapshot.Question</p>
+                </div>
+            }
+            else
+            {
+                <div class="question-card">
+                    <p class="question-label">Correct answer</p>
+                    <p class="correct-answer">@_snapshot.Answers[_snapshot.CorrectAnswerIndex!.Value]</p>
+                </div>
+                <p class="answer-count">
+                    @(_snapshot.AnswerCount == 1 ? "1 answer received" : $"{_snapshot.AnswerCount} answers received")
+                </p>
+            }
+
+            <p class="countdown-label">
+                @(_snapshot.Phase == GameRoundPhase.Question ? "Choose before time runs out" : "Next question in")
+            </p>
+            <p class="countdown" role="timer" aria-live="off">@RemainingSeconds</p>
+
+            <div class="answer-list">
+                @for (var index = 0; index < _snapshot.Answers.Count; index++)
+                {
+                    var answerIndex = index;
+                    <div class="answer-row">
+                        <button class="answer-choice @GetAnswerClass(answerIndex)"
+                                type="button"
+                                disabled="@(_snapshot.Phase == GameRoundPhase.Reveal)"
+                                @onclick="() => SelectAnswer(answerIndex)">
+                            @_snapshot.Answers[answerIndex]
+                        </button>
+                        @if (_snapshot.Phase == GameRoundPhase.Reveal)
+                        {
+                            <span class="answer-percent">@GetPercentage(answerIndex)%</span>
+                        }
+                    </div>
+                }
+            </div>
+
+            @if (_snapshot.Phase == GameRoundPhase.Question && _selectedAnswerIndex is int selectedAnswer)
+            {
+                <p class="selection-status">
+                    @_snapshot.Answers[selectedAnswer] selected. It will be submitted when the question closes.
+                </p>
+            }
+            else if (!string.IsNullOrEmpty(_submissionMessage))
+            {
+                <p class="submission-message">@_submissionMessage</p>
+            }
+
+            <p class="server-time">Server time: @_serverTimeUtc.ToString("HH:mm:ss 'UTC'")</p>
+        </section>
+    }
+</main>
+
+@code {
+    [Parameter]
+    public string GameSlug { get; set; } = string.Empty;
+
+    private readonly Guid _participantId = Guid.NewGuid();
+    private readonly CancellationTokenSource _countdownCancellation = new();
+    private GameRoundSnapshot? _snapshot;
+    private DateTimeOffset _serverTimeUtc = DateTimeOffset.UtcNow;
+    private int? _selectedAnswerIndex;
+    private long? _submittedRoundNumber;
+    private string? _submissionMessage;
+    private string? _activeGameSlug;
+    private Task _countdownTask = Task.CompletedTask;
+
+    private int RemainingSeconds => _snapshot is null
+        ? 0
+        : Math.Max(0, (int)Math.Ceiling((_snapshot.PhaseEndsAtUtc - _serverTimeUtc).TotalSeconds));
+
+    protected override void OnInitialized()
+    {
+        SyncClock.StateChanged += OnStateChanged;
+        _countdownTask = UpdateCountdownAsync(_countdownCancellation.Token);
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (!StringComparer.OrdinalIgnoreCase.Equals(_activeGameSlug, GameSlug))
+        {
+            _activeGameSlug = GameSlug;
+            _selectedAnswerIndex = null;
+            _submittedRoundNumber = null;
+            _submissionMessage = null;
+        }
+
+        SetSnapshot();
+    }
+
+    private void SelectAnswer(int answerIndex)
+    {
+        if (_snapshot?.Phase != GameRoundPhase.Question
+            || answerIndex < 0
+            || answerIndex >= _snapshot.Answers.Count)
+        {
+            return;
+        }
+
+        _selectedAnswerIndex = answerIndex;
+        _submissionMessage = null;
+    }
+
+    private string GetAnswerClass(int answerIndex)
+    {
+        if (_snapshot?.Phase == GameRoundPhase.Reveal
+            && _snapshot.CorrectAnswerIndex == answerIndex)
+        {
+            return "is-correct";
+        }
+
+        return _selectedAnswerIndex == answerIndex ? "is-selected" : string.Empty;
+    }
+
+    private int GetPercentage(int answerIndex) =>
+        _snapshot?.AnswerPercentages is { } percentages ? percentages[answerIndex] : 0;
+
+    private void OnStateChanged()
+    {
+        _ = InvokeAsync(RefreshFromServer);
+    }
+
+    private void RefreshFromServer()
+    {
+        var previousSnapshot = _snapshot;
+        var currentSnapshot = SyncClock.GetSnapshot(GameSlug);
+
+        if (currentSnapshot is null)
+        {
+            _snapshot = null;
+            _serverTimeUtc = DateTimeOffset.UtcNow;
+            StateHasChanged();
+            return;
+        }
+
+        if (previousSnapshot?.GameSlug != currentSnapshot.GameSlug
+            || previousSnapshot.RoundNumber != currentSnapshot.RoundNumber)
+        {
+            _selectedAnswerIndex = null;
+            _submittedRoundNumber = null;
+            _submissionMessage = null;
+        }
+        else if (previousSnapshot.Phase == GameRoundPhase.Question
+            && currentSnapshot.Phase == GameRoundPhase.Reveal
+            && _submittedRoundNumber != currentSnapshot.RoundNumber)
+        {
+            _submittedRoundNumber = currentSnapshot.RoundNumber;
+            if (_selectedAnswerIndex is int selectedAnswer)
+            {
+                var result = SyncClock.SubmitAnswer(
+                    GameSlug,
+                    currentSnapshot.RoundNumber,
+                    _participantId,
+                    selectedAnswer);
+
+                if (result != AnswerSubmissionResult.Accepted)
+                {
+                    _submissionMessage = result switch
+                    {
+                        AnswerSubmissionResult.AlreadySubmitted => "Your answer was already submitted.",
+                        AnswerSubmissionResult.RoundClosed => "Your answer was not received before the results ended.",
+                        AnswerSubmissionResult.InvalidAnswer => "That answer is not valid.",
+                        AnswerSubmissionResult.UnknownGame => "This game is not available.",
+                        _ => "Your answer could not be submitted."
+                    };
+                }
+            }
+        }
+
+        SetSnapshot();
+        StateHasChanged();
+    }
+
+    private void SetSnapshot()
+    {
+        _snapshot = SyncClock.GetSnapshot(GameSlug);
+        _serverTimeUtc = _snapshot?.ServerTimeUtc ?? DateTimeOffset.UtcNow;
+    }
+
+    private async Task UpdateCountdownAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await InvokeAsync(() =>
+                {
+                    _serverTimeUtc = DateTimeOffset.UtcNow;
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        SyncClock.StateChanged -= OnStateChanged;
+        _countdownCancellation.Cancel();
+        await _countdownTask;
+        _countdownCancellation.Dispose();
+    }
+}

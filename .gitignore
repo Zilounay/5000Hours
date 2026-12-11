@@ -3,3 +3,6 @@ obj/
 .vs/
 *.user
 *.suo
+App_Data/
+*.db-shm
+*.db-wal
